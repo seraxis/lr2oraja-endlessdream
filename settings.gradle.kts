@@ -25,5 +25,29 @@ gradleEnterprise {
     }
 }
 
+dependencyResolutionManagement {
+    repositories {
+        mavenCentral()
+        gradlePluginPortal()
+
+        flatDir {
+            dirs(rootDir.resolve("lib"))
+        }
+        maven(url = "https://jitpack.io")
+        exclusiveContent {
+            forRepository {
+                ivy {
+                    url = uri("https://github.com/zkldi/backbeat/releases/download")
+                    patternLayout {
+                        artifact("v[revision]/[artifact]-[revision](-[classifier]).[ext]")
+                    }
+                    metadataSources { artifact() }
+                }
+            }
+            filter { includeGroup("ac.backbeat.release") }
+        }
+    }
+}
+
 include("core")
 

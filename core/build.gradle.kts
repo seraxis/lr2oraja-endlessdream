@@ -1,6 +1,4 @@
 import java.nio.file.FileSystems
-import java.security.MessageDigest
-import java.util.HexFormat
 
 plugins {
     id("java-library")
@@ -9,34 +7,9 @@ plugins {
     id("org.endlessdream.extra.multiplatform-convention")
 }
 
-val backbeatSdkVersion = "1.0.1"
-val backbeatReleaseUrl = "https://github.com/zkldi/backbeat/releases/download/v$backbeatSdkVersion"
-
 java {
     toolchain {
         languageVersion.set(JavaLanguageVersion.of(17))
-    }
-}
-
-repositories {
-    mavenCentral()
-    gradlePluginPortal()
-
-    flatDir {
-        dirs("../lib")
-    }
-    maven(url = "https://jitpack.io")
-    exclusiveContent {
-        forRepository {
-            ivy {
-                url = uri(backbeatReleaseUrl)
-                patternLayout {
-                    artifact("[artifact]-[revision](-[classifier]).[ext]")
-                }
-                metadataSources { artifact() }
-            }
-        }
-        filter { includeGroup("ac.backbeat.release") }
     }
 }
 
@@ -124,15 +97,6 @@ tasks.register("generateBuildMetaInfo") {
     }
 }
 
-val backbeatClassifier = "${System.getProperty("platform") ?: "windows"}-${System.getProperty("arch") ?: "x86-64"}"
-val backbeatNativeSha256 = mapOf(
-    "windows-x86-64" to "619d6c9dbf7f2c05e76fb78500a7001e950306892bfd6ff94551a27d506b4dd7",
-    "macos-x86-64" to "8a0a0ab44b1099a49f1439a36bde6870517c7340a80e918fecbaa94f0d3ec890",
-    "macos-aarch64" to "d4561e6d7f752928e2b50bc0b5e3e2a6674bf2db2369c56f4171d6c8ff3f9dc8",
-    "linux-x86-64" to "3b8fd6b597726ab040936b28bc4c6690a08ed04475915b92226540d215cc28f2",
-    "linux-aarch64" to "50f925e3a52a0f799b74296396980088ba458dea798319d1cfc61b8c1a3bf8d3",
-)[backbeatClassifier] ?: throw GradleException("Backbeat SDK $backbeatSdkVersion does not support $backbeatClassifier")
-
 // versions and bundles defined in ../gradle/libs.versions.toml
 dependencies {
     implementation(libs.bundles.libgdx)
@@ -168,9 +132,6 @@ dependencies {
 
     implementation(libs.bundles.jna)
 
-    implementation("ac.backbeat.release:backbeat-java-sdk:$backbeatSdkVersion")
-    runtimeOnly("ac.backbeat.release:backbeat-java-sdk:$backbeatSdkVersion:$backbeatClassifier")
-
     implementation(libs.sqlite)
     implementation(libs.commons.compress)
     implementation(libs.commons.csv)
@@ -194,34 +155,4 @@ dependencies {
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
-}
-
-val backbeatJavaSha256 = "96cebe81c21f6aa0c6ef6c382035185625f1b0de0ebde7f4f7c23538eb0679fc"
-
-val verifyBackbeatSdk by tasks.registering {
-    val expected = mapOf(
-        "backbeat-java-sdk-$backbeatSdkVersion.jar" to
-            backbeatJavaSha256,
-        "backbeat-java-sdk-$backbeatSdkVersion-$backbeatClassifier.jar" to backbeatNativeSha256,
-    )
-    inputs.files(configurations.named("runtimeClasspath"))
-
-    doLast {
-        val artifacts = configurations.getByName("runtimeClasspath").files.associateBy { it.name }
-        expected.forEach { (name, expectedSha256) ->
-            val artifact = artifacts[name] ?: throw GradleException("Backbeat SDK artifact is missing: $name")
-            val actualSha256 = HexFormat.of().formatHex(
-                MessageDigest.getInstance("SHA-256").digest(artifact.readBytes())
-            )
-            if (actualSha256 != expectedSha256) {
-                throw GradleException(
-                    "SHA-256 mismatch for $name: expected $expectedSha256, got $actualSha256"
-                )
-            }
-        }
-    }
-}
-
-tasks.compileJava {
-    dependsOn(verifyBackbeatSdk)
 }
