@@ -336,6 +336,22 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 
 	private int synchroniseBackbeatCharts(Connection conn, SongInformationAccessor info)
 			throws SQLException, IOException {
+
+		// lots of crap in here, but here's us using the backbeat api to pull charts in.
+		// 
+		// Ask backbeat for all charts the user has installed that have extensions of BMS, BME, BML, PMS,
+		// and BMSON. Then, store their information in the raja db, marked as charts from backbeat.
+		// 
+		// --
+		// 
+		// we're selecting bundleID, bundleFilename, the preview filename and the chart data.
+		// because of preview rules, we have to re-implement some shady preview-music-detection-stuff
+		// in sql, looking for any referenced file called preview*.{wav,flac,ogg,mp3}.
+		// 
+		// The left join on main.song is for skipping things already in raja's db
+		// 
+		// the order bys are just for determinism in case of dupes.
+		// 
 		String query = """
 				SELECT
 					bundle.id,
