@@ -17,7 +17,7 @@ import java.util.Optional;
 import java.util.function.Function;
 
 public final class BackbeatIntegration implements AutoCloseable {
-    private static final String[] GAMEMODES_WE_ACKNLOWLEDGE = {
+    private static final String[] INTERESTED_GAMEMODES = {
             "bms-5k", "bms-7k", "bms-10k", "bms-14k",
             "pms-5b", "pms-9b", "kms-24k", "kms-48k"
     };
@@ -59,7 +59,7 @@ public final class BackbeatIntegration implements AutoCloseable {
 
     public List<PackContents> installedPacks() {
         List<PackContents> packs = new ArrayList<>();
-        for (var metadata : store.listPacks(GAMEMODES_WE_ACKNLOWLEDGE)) {
+        for (var metadata : store.listPacks(INTERESTED_GAMEMODES)) {
             store.getPack(metadata.url()).ifPresent(packs::add);
         }
         return List.copyOf(packs);
@@ -67,7 +67,7 @@ public final class BackbeatIntegration implements AutoCloseable {
 
     public List<CourseContents> installedCourses() {
         List<CourseContents> courses = new ArrayList<>();
-        for (var metadata : store.listCourses(GAMEMODES_WE_ACKNLOWLEDGE)) {
+        for (var metadata : store.listCourses(INTERESTED_GAMEMODES)) {
             store.getCourse(metadata.url()).ifPresent(courses::add);
         }
         return List.copyOf(courses);
@@ -75,7 +75,7 @@ public final class BackbeatIntegration implements AutoCloseable {
 
     public List<CatalogTable> installedTables() {
         List<CatalogTable> tables = new ArrayList<>();
-        for (var metadata : store.listTables(GAMEMODES_WE_ACKNLOWLEDGE)) {
+        for (var metadata : store.listTables(INTERESTED_GAMEMODES)) {
             installedTable(metadata.url()).ifPresent(tables::add);
         }
         return List.copyOf(tables);
