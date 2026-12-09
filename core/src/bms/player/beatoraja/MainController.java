@@ -1107,6 +1107,12 @@ public class MainController {
 		public void run() {
 			ImGuiNotify.info(this.message);
 			getSongDatabase().updateSongDatas(path, config.getBmsroot(), false, updateParentWhenMissing, getInfoDatabase());
+
+			// If path is null this is a backbeat chart, so refresh backbeat data, I guess.
+			// there's no harm in doing this unconditionally, but seems a bit BM to do it always.
+			if (path == null) {
+				MainLoader.pullFromBackbeat(getInfoDatabase());
+			}
 		}
 	}
 
@@ -1126,6 +1132,9 @@ public class MainController {
 
 		public void run() {
 			ImGuiNotify.info(this.message);
+			if (accessor.isBackbeat()) {
+				MainLoader.pullFromBackbeat(getInfoDatabase());
+			}
 			TableData td = accessor.getAccessor().read();
 			if (td != null) {
 				accessor.getAccessor().write(td);

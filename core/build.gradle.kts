@@ -13,16 +13,6 @@ java {
     }
 }
 
-repositories {
-    mavenCentral()
-    gradlePluginPortal()
-
-    flatDir {
-        dirs("../lib")
-    }
-    maven(url = "https://jitpack.io")
-}
-
 version = libs.versions.beatoraja.get()
 
 sourceSets {

@@ -16,6 +16,9 @@ import org.slf4j.LoggerFactory;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import java.io.ByteArrayInputStream;
+import java.util.zip.GZIPInputStream;
+
 import bms.player.beatoraja.SQLiteDatabaseAccessor;
 import bms.player.beatoraja.Validatable;
 import javafx.util.Pair;
@@ -28,6 +31,7 @@ import org.sqlite.SQLiteConfig.SynchronousMode;
 import org.sqlite.SQLiteDataSource;
 
 import bms.model.*;
+import bms.player.beatoraja.backbeat.BackbeatIntegration;
 
 /**
  * 楽曲データベースへのアクセスクラス
@@ -96,7 +100,9 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 						new Column("favorite", "INTEGER"),
 						new Column("adddate", "INTEGER"),
 						new Column("notes", "INTEGER"),
-						new Column("charthash", "TEXT")
+						new Column("charthash", "TEXT"),
+						new Column("backbeatBundleId", "TEXT"),
+						new Column("backbeatFilename", "TEXT")
 						));
 		
 		Class.forName("org.sqlite.JDBC");
@@ -126,7 +132,9 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 			if(qr.query("PRAGMA TABLE_INFO(song)", new MapListHandler()).stream().anyMatch(m -> m.get("name").equals("sha256") && (int)(m.get("pk")) == 1)) {
 				qr.update("ALTER TABLE [song] RENAME TO [old_song]");
 				validate(qr);
-				qr.update("INSERT INTO song SELECT "
+				qr.update("INSERT INTO song (md5, sha256, title, subtitle, genre, artist, subartist, tag, path,"
+						+ "folder, stagefile, banner, backbmp, preview, parent, level, difficulty,"
+						+ "maxbpm, minbpm, length, mode, judge, feature, content, date, favorite, notes, adddate, charthash) SELECT "
 						+ "md5, sha256, title, subtitle, genre, artist, subartist, tag, path,"
 						+ "folder, stagefile, banner, backbmp, preview, parent, level, difficulty,"
 						+ "maxbpm, minbpm, length, mode, judge, feature, content,"
@@ -221,7 +229,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
                 if(info != null) {
                     stmt.execute("ATTACH DATABASE '" + info + "' as infodb");
                     String s = "SELECT DISTINCT md5, song.sha256 AS sha256, title, subtitle, genre, artist, subartist,path,folder,stagefile,banner,backbmp,parent,level,difficulty,"
-                            + "maxbpm,minbpm,song.mode AS mode, judge, feature, content, song.date AS date, favorite, song.notes AS notes, adddate, preview, length, charthash"
+                            + "maxbpm,minbpm,song.mode AS mode, judge, feature, content, song.date AS date, favorite, song.notes AS notes, adddate, preview, length, charthash,backbeatBundleId,backbeatFilename"
                             + " FROM song INNER JOIN (information LEFT OUTER JOIN (score LEFT OUTER JOIN scorelog ON score.sha256 = scorelog.sha256) ON information.sha256 = score.sha256) "
                             + "ON song.sha256 = information.sha256 WHERE " + sql;
                     ResultSet rs = stmt.executeQuery(s);
@@ -230,7 +238,7 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
                     stmt.execute("DETACH DATABASE infodb");
                 } else {
                     String s = "SELECT DISTINCT md5, song.sha256 AS sha256, title, subtitle, genre, artist, subartist,path,folder,stagefile,banner,backbmp,parent,level,difficulty,"
-                            + "maxbpm,minbpm,song.mode AS mode, judge, feature, content, song.date AS date, favorite, song.notes AS notes, adddate, preview, length, charthash"
+                            + "maxbpm,minbpm,song.mode AS mode, judge, feature, content, song.date AS date, favorite, song.notes AS notes, adddate, preview, length, charthash,backbeatBundleId,backbeatFilename"
                             + " FROM song LEFT OUTER JOIN (score LEFT OUTER JOIN scorelog ON score.sha256 = scorelog.sha256) ON song.sha256 = score.sha256 WHERE " + sql;
                     ResultSet rs = stmt.executeQuery(s);
                     m = songhandler.handle(rs);
@@ -299,6 +307,144 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 		} catch (Exception e) {
 			logger.error("song.db更新時の例外:{}", e.getMessage());
 		}
+	}
+
+	public boolean pullFromBackbeat(BackbeatIntegration backbeat, SongInformationAccessor info) {
+		int updated;
+		try (Connection conn = ds.getConnection(); Statement statement = conn.createStatement()) {
+			statement.execute(backbeat.sqliteAttachCommand());
+			try {
+				conn.setAutoCommit(false);
+				updated = synchroniseBackbeatCharts(conn, info);
+				removeStaleBackbeatCharts(conn);
+				conn.commit();
+			} catch (Exception error) {
+				conn.rollback();
+				throw error;
+			} finally {
+				conn.setAutoCommit(true);
+				statement.execute(backbeat.sqliteDetachCommand());
+			}
+		} catch (Exception error) {
+			logger.warn("Backbeat catalog synchronization failed: {}", error.getMessage());
+			return false;
+		}
+
+		logger.info("Backbeat catalog synchronized: {} charts updated", updated);
+		return true;
+	}
+
+	private int synchroniseBackbeatCharts(Connection conn, SongInformationAccessor info)
+			throws SQLException, IOException {
+
+		// lots of crap in here, but here's us using the backbeat api to pull charts in.
+		// 
+		// Ask backbeat for all charts the user has installed that have extensions of BMS, BME, BML, PMS,
+		// and BMSON. Then, store their information in the raja db, marked as charts from backbeat.
+		// 
+		// --
+		// 
+		// we're selecting bundleID, bundleFilename, the preview filename and the chart data.
+		// because of preview rules, we have to re-implement some shady preview-music-detection-stuff
+		// in sql, looking for any referenced file called preview*.{wav,flac,ogg,mp3}.
+		// 
+		// The left join on main.song is for skipping things already in raja's db
+		// 
+		// the order bys are just for determinism in case of dupes.
+		// 
+		String query = """
+				SELECT
+					bundle.id,
+					bundle.filename,
+					chart_data.gzip_data,
+					(
+					SELECT
+						backbeat.asset_map.path
+					FROM
+						backbeat.asset_map
+					WHERE
+						asset_map.combined_assets_id = bundle.combined_assets_id
+						AND (
+							lower(asset_map.path) GLOB 'preview*.wav'
+							OR lower(asset_map.path) GLOB 'preview*.flac'
+							OR lower(asset_map.path) GLOB 'preview*.ogg'
+							OR lower(asset_map.path) GLOB 'preview*.mp3'
+						)
+					ORDER BY
+						lower(asset_map.path) GLOB 'preview_auto_generator*', asset_map.path
+					LIMIT
+						1
+					) AS preview
+				FROM
+					backbeat.bundle
+				JOIN
+					backbeat.chart_data ON chart_data.sha256 = bundle.chart_sha256
+				LEFT JOIN
+					main.song ON main.song.backbeatBundleId = bundle.id
+				WHERE
+					lower(bundle.extension) IN ('bms','bme','bml','pms','bmson')
+					AND
+					song.backbeatBundleId IS NULL
+				ORDER BY
+					bundle.chart_sha256, bundle.id
+				""";
+
+		int updated = 0;
+		try (Statement statement = conn.createStatement(); ResultSet result = statement.executeQuery(query)) {
+			while (result.next()) {
+				byte[] chartData;
+				try (GZIPInputStream gzip = new GZIPInputStream(
+						new ByteArrayInputStream(result.getBytes("gzip_data")))) {
+					chartData = gzip.readAllBytes();
+				}
+
+				String bundleId = result.getString("id");
+				String filename = result.getString("filename");
+				String preview = result.getString("preview");
+				ChartDecoder decoder = ChartDecoder.getDecoder(Path.of(filename));
+				BMSModel model = null;
+				if (decoder instanceof BMSDecoder bms) {
+					model = bms.decode(chartData, filename.toLowerCase().endsWith(".pms"), null);
+				} else if (decoder instanceof BMSONDecoder bmson) {
+					model = bmson.decode(chartData, null);
+				} else if (decoder instanceof OSUDecoder osu) {
+					model = osu.decode(chartData, null);
+				}
+
+				if (model == null) {
+					logger.warn("Backbeat chart could not be decoded: {}", bundleId);
+					qr.update(conn, "DELETE FROM song WHERE backbeatBundleId = ?", bundleId);
+					continue;
+				}
+
+				SongData song = new SongData(model, false);
+				if ((song.getPreview() == null || song.getPreview().isBlank()) && preview != null) {
+					song.setPreview(preview);
+				}
+				song.setPath("backbeat:" + bundleId);
+				song.setBackbeatBundleId(bundleId);
+				song.setBackbeatFilename(filename);
+				song.setFolder("backbeat");
+				song.setParent("backbeat");
+				song.setAdddate((int) (System.currentTimeMillis() / 1000));
+				insert(qr, conn, "song", song);
+
+				if (info != null) {
+					info.update(model);
+				}
+
+				updated++;
+			}
+		}
+		return updated;
+	}
+
+	private void removeStaleBackbeatCharts(Connection conn) throws SQLException {
+		String sql = "DELETE FROM main.song WHERE backbeatBundleId IS NOT NULL "
+				+ "AND NOT EXISTS (SELECT 1 FROM backbeat.bundle b "
+				+ "WHERE b.id = main.song.backbeatBundleId "
+				+ "AND lower(b.extension) IN ('bms','bme','bml','pms','bmson'))";
+		qr.update(conn, sql);
 	}
 
 	/**
@@ -388,14 +534,15 @@ public class SQLiteSongDatabaseAccessor extends SQLiteDatabaseAccessor implement
 					qr.update(conn, "DELETE FROM song");
 				} else {
 					// ルートディレクトリに含まれないフォルダの削除
-					StringBuilder dsql = new StringBuilder();
+					//
+					// n.b. the "backbeat:%" bit here is a hack - this reload preserves stuff
+					// in your song folders, but `backbeat:` isn't normally in your list of
+					// song folders. nevertheless, we want to preserve it, so...
+					StringBuilder dsql = new StringBuilder("path NOT LIKE 'backbeat:%'");
 					Object[] param = new String[bmsroot.length];
 					for (int i = 0; i < bmsroot.length; i++) {
-						dsql.append("path NOT LIKE ?");
+						dsql.append(" AND path NOT LIKE ?");
 						param[i] = bmsroot[i] + "%";
-						if (i < bmsroot.length - 1) {
-							dsql.append(" AND ");
-						}
 					}
 					
 					qr.update(conn,
