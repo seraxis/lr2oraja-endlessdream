@@ -212,7 +212,7 @@ public abstract class LR2SkinLoader extends SkinLoader {
 		}
 
 		public State top() {
-			return stack.isEmpty() ? null : stack.getLast();
+			return stack.isEmpty() ? null : stack.getFirst();
 		}
 
 		/**
